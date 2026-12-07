@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">CleanTube Music</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_music">Music</string>
+    <string name="nav_explore">Explore</string>
+    <string name="nav_library">Library</string>
+    <string name="search_hint">Search songs, videos, artists...</string>
+</resources>
