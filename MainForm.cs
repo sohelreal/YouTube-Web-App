@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -12,16 +13,34 @@ namespace CleanTubeTurbo
 {
     public class MainForm : Form
     {
-        private readonly WebView2 webView;
+        private sealed class BrowserTab
+        {
+            public WebView2 WebView { get; init; } = null!;
+            public Panel HeaderPanel { get; init; } = null!;
+            public Label TitleLabel { get; init; } = null!;
+            public Button CloseButton { get; init; } = null!;
+            public string Title { get; set; } = "YouTube";
+        }
+
+        private readonly Panel tabStripPanel;
+        private readonly FlowLayoutPanel tabFlow;
+        private readonly Button btnAddTab;
+
         private readonly Panel topBar;
         private readonly Button btnBack;
         private readonly Button btnForward;
         private readonly Button btnReload;
         private readonly Button btnHome;
+        private readonly Button btnDownload;
         private readonly Button btnAdBlock;
         private readonly Button btnSponsorBlock;
         private readonly Button btnPin;
         private readonly Label lblStatus;
+
+        private readonly Panel contentHost;
+        private readonly List<BrowserTab> tabs = new();
+        private BrowserTab? activeTab;
+        private CoreWebView2Environment? sharedEnv;
 
         private bool adBlockEnabled = true;
         private bool sponsorBlockEnabled = true;
@@ -32,21 +51,60 @@ namespace CleanTubeTurbo
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
 
         public MainForm()
         {
             Text = "CleanTube Turbo";
             Width = 1280;
-            Height = 800;
-            MinimumSize = new Size(800, 500);
+            Height = 820;
+            MinimumSize = new Size(820, 520);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(15, 15, 15);
             KeyPreview = true;
 
             EnableDarkTitleBar();
 
+            // 1. Browser-Style Dark Tab Strip
+            tabStripPanel = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 34,
+                BackColor = Color.FromArgb(10, 10, 10),
+                Padding = new Padding(6, 4, 6, 0)
+            };
+
+            tabFlow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                AutoScroll = false,
+                BackColor = Color.Transparent
+            };
+
+            btnAddTab = new Button
+            {
+                Text = "+",
+                Width = 30,
+                Height = 28,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(26, 26, 26),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 11f, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                Margin = new Padding(4, 1, 0, 0),
+                TabStop = false
+            };
+            btnAddTab.FlatAppearance.BorderSize = 0;
+            btnAddTab.FlatAppearance.MouseOverBackColor = Color.FromArgb(52, 52, 52);
+            var addTip = new ToolTip();
+            addTip.SetToolTip(btnAddTab, "New Tab (Ctrl+T)");
+
+            tabFlow.Controls.Add(btnAddTab);
+            tabStripPanel.Controls.Add(tabFlow);
+
+            // 2. Slim Toolbar
             topBar = new Panel
             {
                 Dock = DockStyle.Top,
@@ -58,20 +116,21 @@ namespace CleanTubeTurbo
             btnBack = CreateToolbarButton("◀", "Back (Alt+Left)", 34);
             btnForward = CreateToolbarButton("▶", "Forward (Alt+Right)", 34);
             btnReload = CreateToolbarButton("↻", "Reload (F5)", 34);
-            btnHome = CreateToolbarButton("Home", "YouTube Home (Alt+Home)", 60);
-            btnAdBlock = CreateToolbarButton("AdBlock: ON", "Toggle Ad Blocker", 96, Color.FromArgb(24, 92, 55));
-            btnSponsorBlock = CreateToolbarButton("SponsorBlock: ON", "Auto-skip in-video sponsors", 128, Color.FromArgb(24, 92, 55));
-            btnPin = CreateToolbarButton("Pin: OFF", "Always on Top (Ctrl+T)", 76);
+            btnHome = CreateToolbarButton("Home", "YouTube Home (Alt+Home)", 56);
+            btnDownload = CreateToolbarButton("⬇ Download", "Download Video (up to 4K) or MP3 (Ctrl+D)", 100, Color.FromArgb(196, 12, 48));
+            btnAdBlock = CreateToolbarButton("AdBlock: ON", "Toggle Ad Blocker", 92, Color.FromArgb(24, 92, 55));
+            btnSponsorBlock = CreateToolbarButton("SponsorBlock: ON", "Auto-skip in-video sponsors", 124, Color.FromArgb(24, 92, 55));
+            btnPin = CreateToolbarButton("Pin: OFF", "Always on Top (Ctrl+P)", 72);
 
             lblStatus = new Label
             {
-                Text = "Turbo Engine (WebView2)",
-                ForeColor = Color.FromArgb(150, 150, 150),
+                Text = "Middle-click or Right-click any video → New Tab",
+                ForeColor = Color.FromArgb(145, 145, 145),
                 AutoSize = true,
                 Dock = DockStyle.Right,
                 TextAlign = ContentAlignment.MiddleRight,
                 Padding = new Padding(0, 6, 8, 0),
-                Font = new Font("Segoe UI", 8.5f)
+                Font = new Font("Segoe UI", 8.2f)
             };
 
             var flow = new FlowLayoutPanel
@@ -84,23 +143,25 @@ namespace CleanTubeTurbo
 
             flow.Controls.AddRange(new Control[]
             {
-                btnBack, btnForward, btnReload, btnHome, btnAdBlock, btnSponsorBlock, btnPin
+                btnBack, btnForward, btnReload, btnHome, btnDownload, btnAdBlock, btnSponsorBlock, btnPin
             });
 
             topBar.Controls.Add(flow);
             topBar.Controls.Add(lblStatus);
 
-            webView = new WebView2
+            // 3. Multi-Tab WebView2 Host
+            contentHost = new Panel
             {
                 Dock = DockStyle.Fill,
-                DefaultBackgroundColor = Color.FromArgb(15, 15, 15)
+                BackColor = Color.FromArgb(15, 15, 15)
             };
 
-            Controls.Add(webView);
+            Controls.Add(contentHost);
             Controls.Add(topBar);
+            Controls.Add(tabStripPanel);
 
             WireEvents();
-            Load += async (_, _) => await InitializeWebViewAsync();
+            Load += async (_, _) => await InitializeFirstTabAsync();
         }
 
         private void EnableDarkTitleBar()
@@ -110,10 +171,7 @@ namespace CleanTubeTurbo
                 int dark = 1;
                 DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
             }
-            catch
-            {
-                // Ignore on older Windows versions
-            }
+            catch { }
         }
 
         private static Button CreateToolbarButton(string text, string tooltip, int width, Color? backColor = null)
@@ -126,7 +184,7 @@ namespace CleanTubeTurbo
                 FlatStyle = FlatStyle.Flat,
                 BackColor = backColor ?? Color.FromArgb(34, 34, 34),
                 ForeColor = Color.White,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+                Font = new Font("Segoe UI", 8.5f, backColor.HasValue ? FontStyle.Bold : FontStyle.Regular),
                 Cursor = Cursors.Hand,
                 Margin = new Padding(0, 0, 6, 0),
                 TabStop = false
@@ -140,21 +198,38 @@ namespace CleanTubeTurbo
 
         private void WireEvents()
         {
-            btnBack.Click += (_, _) => { if (webView.CoreWebView2?.CanGoBack == true) webView.CoreWebView2.GoBack(); };
-            btnForward.Click += (_, _) => { if (webView.CoreWebView2?.CanGoForward == true) webView.CoreWebView2.GoForward(); };
-            btnReload.Click += (_, _) => webView.CoreWebView2?.Reload();
-            btnHome.Click += (_, _) => webView.CoreWebView2?.Navigate("https://www.youtube.com");
+            btnAddTab.Click += async (_, _) => await AddTabAsync("https://www.youtube.com", switchToTab: true);
+
+            btnBack.Click += (_, _) =>
+            {
+                if (activeTab?.WebView.CoreWebView2?.CanGoBack == true)
+                    activeTab.WebView.CoreWebView2.GoBack();
+            };
+
+            btnForward.Click += (_, _) =>
+            {
+                if (activeTab?.WebView.CoreWebView2?.CanGoForward == true)
+                    activeTab.WebView.CoreWebView2.GoForward();
+            };
+
+            btnReload.Click += (_, _) => activeTab?.WebView.CoreWebView2?.Reload();
+            btnHome.Click += (_, _) => activeTab?.WebView.CoreWebView2?.Navigate("https://www.youtube.com");
+
+            btnDownload.Click += (_, _) => OpenDownloadForActiveTab();
 
             btnAdBlock.Click += async (_, _) =>
             {
                 adBlockEnabled = !adBlockEnabled;
                 btnAdBlock.Text = adBlockEnabled ? "AdBlock: ON" : "AdBlock: OFF";
                 btnAdBlock.BackColor = adBlockEnabled ? Color.FromArgb(24, 92, 55) : Color.FromArgb(110, 35, 35);
-                if (webView.CoreWebView2 != null)
+                foreach (var tab in tabs)
                 {
-                    await webView.CoreWebView2.ExecuteScriptAsync($"window.__ctAdBlock = {(adBlockEnabled ? "true" : "false")};");
-                    webView.CoreWebView2.Reload();
+                    if (tab.WebView.CoreWebView2 != null)
+                    {
+                        await tab.WebView.CoreWebView2.ExecuteScriptAsync($"window.__ctAdBlock = {(adBlockEnabled ? "true" : "false")};");
+                    }
                 }
+                activeTab?.WebView.CoreWebView2?.Reload();
             };
 
             btnSponsorBlock.Click += async (_, _) =>
@@ -162,15 +237,18 @@ namespace CleanTubeTurbo
                 sponsorBlockEnabled = !sponsorBlockEnabled;
                 btnSponsorBlock.Text = sponsorBlockEnabled ? "SponsorBlock: ON" : "SponsorBlock: OFF";
                 btnSponsorBlock.BackColor = sponsorBlockEnabled ? Color.FromArgb(24, 92, 55) : Color.FromArgb(50, 50, 50);
-                if (webView.CoreWebView2 != null)
+                foreach (var tab in tabs)
                 {
-                    await webView.CoreWebView2.ExecuteScriptAsync($"window.__ctSponsorBlock = {(sponsorBlockEnabled ? "true" : "false")};");
+                    if (tab.WebView.CoreWebView2 != null)
+                    {
+                        await tab.WebView.CoreWebView2.ExecuteScriptAsync($"window.__ctSponsorBlock = {(sponsorBlockEnabled ? "true" : "false")};");
+                    }
                 }
             };
 
             btnPin.Click += (_, _) => ToggleAlwaysOnTop();
 
-            KeyDown += (_, e) =>
+            KeyDown += async (_, e) =>
             {
                 if (e.KeyCode == Keys.F11)
                 {
@@ -179,20 +257,74 @@ namespace CleanTubeTurbo
                 }
                 else if (e.KeyCode == Keys.F5)
                 {
-                    webView.CoreWebView2?.Reload();
+                    activeTab?.WebView.CoreWebView2?.Reload();
                     e.Handled = true;
                 }
                 else if (e.Control && e.KeyCode == Keys.T)
+                {
+                    await AddTabAsync("https://www.youtube.com", switchToTab: true);
+                    e.Handled = true;
+                }
+                else if (e.Control && e.KeyCode == Keys.W)
+                {
+                    if (activeTab != null) CloseTab(activeTab);
+                    e.Handled = true;
+                }
+                else if (e.Control && e.KeyCode == Keys.Tab)
+                {
+                    if (tabs.Count > 1 && activeTab != null)
+                    {
+                        int next = (tabs.IndexOf(activeTab) + 1) % tabs.Count;
+                        SwitchToTab(tabs[next]);
+                    }
+                    e.Handled = true;
+                }
+                else if (e.Control && e.KeyCode == Keys.D)
+                {
+                    OpenDownloadForActiveTab();
+                    e.Handled = true;
+                }
+                else if (e.Control && e.KeyCode == Keys.P)
                 {
                     ToggleAlwaysOnTop();
                     e.Handled = true;
                 }
                 else if (e.Alt && e.KeyCode == Keys.Home)
                 {
-                    webView.CoreWebView2?.Navigate("https://www.youtube.com");
+                    activeTab?.WebView.CoreWebView2?.Navigate("https://www.youtube.com");
                     e.Handled = true;
                 }
             };
+        }
+
+        private void OpenDownloadForActiveTab()
+        {
+            string url = activeTab?.WebView.CoreWebView2?.Source ?? "";
+            string title = activeTab?.WebView.CoreWebView2?.DocumentTitle ?? "YouTube Video";
+            if (!IsYouTubeVideoUrl(url))
+            {
+                MessageBox.Show(
+                    "Open a YouTube video first, or right-click any video thumbnail and choose \"Download Video / MP3...\".",
+                    "CleanTube Turbo",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information
+                );
+                return;
+            }
+            ShowDownloadDialog(url, title);
+        }
+
+        private void ShowDownloadDialog(string url, string title)
+        {
+            using var dialog = new DownloadDialog(url, title);
+            dialog.ShowDialog(this);
+        }
+
+        private static bool IsYouTubeVideoUrl(string url)
+        {
+            return url.Contains("youtube.com/watch", StringComparison.OrdinalIgnoreCase) ||
+                   url.Contains("youtu.be/", StringComparison.OrdinalIgnoreCase) ||
+                   url.Contains("youtube.com/shorts/", StringComparison.OrdinalIgnoreCase);
         }
 
         private void ToggleAlwaysOnTop()
@@ -213,6 +345,7 @@ namespace CleanTubeTurbo
                 previousBorderStyle = FormBorderStyle;
                 previousBounds = Bounds;
 
+                tabStripPanel.Visible = false;
                 topBar.Visible = false;
                 FormBorderStyle = FormBorderStyle.None;
                 WindowState = FormWindowState.Normal;
@@ -227,10 +360,11 @@ namespace CleanTubeTurbo
                     Bounds = previousBounds;
                 }
                 topBar.Visible = true;
+                tabStripPanel.Visible = true;
             }
         }
 
-        private async Task InitializeWebViewAsync()
+        private async Task InitializeFirstTabAsync()
         {
             try
             {
@@ -246,82 +380,8 @@ namespace CleanTubeTurbo
                     "--disable-background-timer-throttling"
                 );
 
-                var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
-                await webView.EnsureCoreWebView2Async(env);
-
-                var core = webView.CoreWebView2;
-
-                // Performance & UX settings
-                core.Settings.IsStatusBarEnabled = false;
-                core.Settings.AreDefaultContextMenusEnabled = true;
-                core.Settings.IsZoomControlEnabled = true;
-                core.Settings.AreBrowserAcceleratorKeysEnabled = true;
-
-                // Targeted native network-level ad blocking (zero overhead on video streams & images)
-                string[] adFilters =
-                {
-                    "*://*.doubleclick.net/*",
-                    "*://*.googlesyndication.com/*",
-                    "*://*.googleadservices.com/*",
-                    "*://*.adservice.google.com/*",
-                    "*://*.adservice.google.ca/*",
-                    "*://*.youtube.com/pagead/*",
-                    "*://*.youtube.com/ptracking*",
-                    "*://*.youtube.com/api/stats/ads*",
-                    "*://*.youtube.com/youtubei/v1/player/ad_break*",
-                    "*://*.youtube.com/youtubei/v1/log_event*",
-                    "*://*.youtube.com/get_midroll_*",
-                    "*://*.googlevideo.com/videogoodput*",
-                    "*://play.google.com/log*"
-                };
-
-                foreach (string pattern in adFilters)
-                {
-                    core.AddWebResourceRequestedFilter(pattern, CoreWebView2WebResourceContext.All);
-                }
-
-                core.WebResourceRequested += (_, args) =>
-                {
-                    if (adBlockEnabled)
-                    {
-                        args.Response = core.Environment.CreateWebResourceResponse(null, 204, "No Content", "");
-                    }
-                };
-
-                // Native fullscreen sync with YouTube player button
-                core.ContainsFullScreenElementChanged += (_, _) =>
-                {
-                    SetFullscreen(core.ContainsFullScreenElement);
-                };
-
-                // Keep Google login inside app, open external links in default browser
-                core.NewWindowRequested += (_, args) =>
-                {
-                    string uri = args.Uri ?? "";
-                    if (uri.StartsWith("https://accounts.google.com", StringComparison.OrdinalIgnoreCase) ||
-                        uri.StartsWith("https://www.youtube.com", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return;
-                    }
-
-                    args.Handled = true;
-                    try
-                    {
-                        Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
-                    }
-                    catch { }
-                };
-
-                core.DocumentTitleChanged += (_, _) =>
-                {
-                    string title = core.DocumentTitle;
-                    Text = string.IsNullOrWhiteSpace(title) ? "CleanTube Turbo" : $"{title} - CleanTube Turbo";
-                };
-
-                // Inject ultra-lightweight CSS + ad skipper + SponsorBlock
-                await core.AddScriptToExecuteOnDocumentCreatedAsync(GetInjectedScript());
-
-                core.Navigate("https://www.youtube.com");
+                sharedEnv = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
+                await AddTabAsync("https://www.youtube.com", switchToTab: true);
             }
             catch (Exception ex)
             {
@@ -336,16 +396,288 @@ namespace CleanTubeTurbo
             }
         }
 
-        private static string GetInjectedScript()
+        private async Task AddTabAsync(string url, bool switchToTab)
         {
-            return @"
-(function () {
+            if (sharedEnv == null) return;
+
+            var wv = new WebView2
+            {
+                Dock = DockStyle.Fill,
+                DefaultBackgroundColor = Color.FromArgb(15, 15, 15),
+                Visible = false
+            };
+
+            var headerPanel = new Panel
+            {
+                Width = 178,
+                Height = 29,
+                BackColor = Color.FromArgb(24, 24, 24),
+                Margin = new Padding(0, 1, 4, 0),
+                Padding = new Padding(8, 0, 4, 0),
+                Cursor = Cursors.Hand
+            };
+
+            var titleLabel = new Label
+            {
+                Text = "Loading...",
+                ForeColor = Color.FromArgb(210, 210, 210),
+                Font = new Font("Segoe UI", 8.5f),
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoEllipsis = true,
+                Cursor = Cursors.Hand
+            };
+
+            var closeBtn = new Button
+            {
+                Text = "×",
+                Dock = DockStyle.Right,
+                Width = 22,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.Transparent,
+                ForeColor = Color.FromArgb(170, 170, 170),
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                TabStop = false
+            };
+            closeBtn.FlatAppearance.BorderSize = 0;
+            closeBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(70, 70, 70);
+
+            headerPanel.Controls.Add(titleLabel);
+            headerPanel.Controls.Add(closeBtn);
+
+            var tab = new BrowserTab
+            {
+                WebView = wv,
+                HeaderPanel = headerPanel,
+                TitleLabel = titleLabel,
+                CloseButton = closeBtn
+            };
+
+            headerPanel.Click += (_, _) => SwitchToTab(tab);
+            titleLabel.Click += (_, _) => SwitchToTab(tab);
+            headerPanel.MouseUp += (_, e) => { if (e.Button == MouseButtons.Middle) CloseTab(tab); };
+            titleLabel.MouseUp += (_, e) => { if (e.Button == MouseButtons.Middle) CloseTab(tab); };
+            closeBtn.Click += (_, _) => CloseTab(tab);
+
+            tabs.Add(tab);
+            contentHost.Controls.Add(wv);
+
+            // Insert before '+' button
+            tabFlow.Controls.Add(headerPanel);
+            tabFlow.Controls.SetChildIndex(headerPanel, tabFlow.Controls.IndexOf(btnAddTab));
+
+            if (switchToTab || activeTab == null)
+            {
+                SwitchToTab(tab);
+            }
+
+            await wv.EnsureCoreWebView2Async(sharedEnv);
+            ConfigureCoreWebView(tab);
+            wv.CoreWebView2.Navigate(url);
+        }
+
+        private void SwitchToTab(BrowserTab target)
+        {
+            activeTab = target;
+            foreach (var tab in tabs)
+            {
+                bool isActive = tab == target;
+                tab.WebView.Visible = isActive;
+                tab.HeaderPanel.BackColor = isActive ? Color.FromArgb(38, 38, 38) : Color.FromArgb(20, 20, 20);
+                tab.TitleLabel.ForeColor = isActive ? Color.White : Color.FromArgb(165, 165, 165);
+                tab.TitleLabel.Font = new Font("Segoe UI", 8.5f, isActive ? FontStyle.Bold : FontStyle.Regular);
+            }
+            target.WebView.BringToFront();
+            Text = string.IsNullOrWhiteSpace(target.Title) ? "CleanTube Turbo" : $"{target.Title} - CleanTube Turbo";
+        }
+
+        private void CloseTab(BrowserTab tab)
+        {
+            if (tabs.Count <= 1)
+            {
+                tab.WebView.CoreWebView2?.Navigate("https://www.youtube.com");
+                return;
+            }
+
+            int idx = tabs.IndexOf(tab);
+            tabs.Remove(tab);
+            tabFlow.Controls.Remove(tab.HeaderPanel);
+            contentHost.Controls.Remove(tab.WebView);
+            tab.HeaderPanel.Dispose();
+            tab.WebView.Dispose();
+
+            if (activeTab == tab)
+            {
+                int nextIdx = Math.Clamp(idx, 0, tabs.Count - 1);
+                SwitchToTab(tabs[nextIdx]);
+            }
+        }
+
+        private void ConfigureCoreWebView(BrowserTab tab)
+        {
+            var core = tab.WebView.CoreWebView2;
+
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreDefaultContextMenusEnabled = true;
+            core.Settings.IsZoomControlEnabled = true;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+
+            string[] adFilters =
+            {
+                "*://*.doubleclick.net/*",
+                "*://*.googlesyndication.com/*",
+                "*://*.googleadservices.com/*",
+                "*://*.adservice.google.com/*",
+                "*://*.adservice.google.ca/*",
+                "*://*.youtube.com/pagead/*",
+                "*://*.youtube.com/ptracking*",
+                "*://*.youtube.com/api/stats/ads*",
+                "*://*.youtube.com/youtubei/v1/player/ad_break*",
+                "*://*.youtube.com/youtubei/v1/log_event*",
+                "*://*.youtube.com/get_midroll_*",
+                "*://*.googlevideo.com/videogoodput*",
+                "*://play.google.com/log*"
+            };
+
+            foreach (string pattern in adFilters)
+            {
+                core.AddWebResourceRequestedFilter(pattern, CoreWebView2WebResourceContext.All);
+            }
+
+            core.WebResourceRequested += (_, args) =>
+            {
+                if (adBlockEnabled)
+                {
+                    args.Response = core.Environment.CreateWebResourceResponse(null, 204, "No Content", "");
+                }
+            };
+
+            core.ContainsFullScreenElementChanged += (_, _) =>
+            {
+                if (tab == activeTab)
+                {
+                    SetFullscreen(core.ContainsFullScreenElement);
+                }
+            };
+
+            // Native right-click menu: Open Video in New Tab + Download Video / MP3
+            core.ContextMenuRequested += (_, args) =>
+            {
+                string? linkUri = args.ContextMenuTarget.HasLinkUri ? args.ContextMenuTarget.LinkUri : null;
+                if (!string.IsNullOrWhiteSpace(linkUri) && linkUri.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                {
+                    var openNewTabItem = core.Environment.CreateContextMenuItem(
+                        "Open in New Tab", null, CoreWebView2ContextMenuItemKind.Command);
+                    openNewTabItem.CustomItemSelected += async (_, _) =>
+                        await AddTabAsync(linkUri, switchToTab: true);
+
+                    var openBgTabItem = core.Environment.CreateContextMenuItem(
+                        "Open in Background Tab", null, CoreWebView2ContextMenuItemKind.Command);
+                    openBgTabItem.CustomItemSelected += async (_, _) =>
+                        await AddTabAsync(linkUri, switchToTab: false);
+
+                    args.MenuItems.Insert(0, openNewTabItem);
+                    args.MenuItems.Insert(1, openBgTabItem);
+
+                    if (IsYouTubeVideoUrl(linkUri))
+                    {
+                        var dlItem = core.Environment.CreateContextMenuItem(
+                            "Download Video / MP3...", null, CoreWebView2ContextMenuItemKind.Command);
+                        dlItem.CustomItemSelected += (_, _) =>
+                            ShowDownloadDialog(linkUri, "YouTube Video");
+                        args.MenuItems.Insert(2, dlItem);
+                    }
+                }
+            };
+
+            // Middle-click / Ctrl+Click messages from injected JS
+            core.WebMessageReceived += async (_, args) =>
+            {
+                string msg = args.TryGetWebMessageAsString();
+                if (msg.StartsWith("OPEN_TAB_BG:", StringComparison.Ordinal))
+                {
+                    string url = msg.Substring("OPEN_TAB_BG:".Length);
+                    await AddTabAsync(url, switchToTab: false);
+                }
+                else if (msg.StartsWith("OPEN_TAB:", StringComparison.Ordinal))
+                {
+                    string url = msg.Substring("OPEN_TAB:".Length);
+                    await AddTabAsync(url, switchToTab: true);
+                }
+            };
+
+            // Open YouTube new-window requests inside a new tab; allow Google login popups
+            core.NewWindowRequested += async (_, args) =>
+            {
+                string uri = args.Uri ?? "";
+                if (uri.StartsWith("https://accounts.google.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                if (uri.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
+                    uri.Contains("youtu.be", StringComparison.OrdinalIgnoreCase))
+                {
+                    args.Handled = true;
+                    await AddTabAsync(uri, switchToTab: true);
+                    return;
+                }
+
+                args.Handled = true;
+                try
+                {
+                    Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+                }
+                catch { }
+            };
+
+            core.DocumentTitleChanged += (_, _) =>
+            {
+                string title = (core.DocumentTitle ?? "").Replace(" - YouTube", "").Trim();
+                if (string.IsNullOrWhiteSpace(title)) title = "YouTube";
+                tab.Title = title;
+                tab.TitleLabel.Text = title;
+                if (tab == activeTab)
+                {
+                    Text = $"{title} - CleanTube Turbo";
+                }
+            };
+
+            _ = core.AddScriptToExecuteOnDocumentCreatedAsync(GetInjectedScript());
+        }
+
+        private string GetInjectedScript()
+        {
+            return $@"
+(function () {{
   if (window.__ctInitialized) return;
   window.__ctInitialized = true;
-  window.__ctAdBlock = true;
-  window.__ctSponsorBlock = true;
+  window.__ctAdBlock = {(adBlockEnabled ? "true" : "false")};
+  window.__ctSponsorBlock = {(sponsorBlockEnabled ? "true" : "false")};
 
-  // 1. Pure CSS hiding (0% JS CPU cost) + disable heavy YouTube Ambient Mode blur
+  // 1. Middle-click & Ctrl+Click any video/link -> Open in New Tab
+  document.addEventListener('auxclick', (e) => {{
+    if (e.button !== 1) return;
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (a && a.href && a.href.startsWith('http')) {{
+      e.preventDefault();
+      e.stopPropagation();
+      window.chrome.webview.postMessage('OPEN_TAB_BG:' + a.href);
+    }}
+  }}, true);
+
+  document.addEventListener('click', (e) => {{
+    if (!e.ctrlKey && !e.metaKey) return;
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (a && a.href && a.href.startsWith('http')) {{
+      e.preventDefault();
+      e.stopPropagation();
+      window.chrome.webview.postMessage('OPEN_TAB:' + a.href);
+    }}
+  }}, true);
+
+  // 2. Pure CSS hiding (0% JS CPU cost) + disable heavy Ambient Mode blur
   const style = document.createElement('style');
   style.id = 'cleantube-turbo-css';
   style.textContent = `
@@ -367,96 +699,93 @@ namespace CleanTubeTurbo
     .ytd-merch-shelf-renderer,
     ytd-enforcement-message-view-model,
     #cinematics,
-    #cinematics-container {
+    #cinematics-container {{
       display: none !important;
-    }
+    }}
   `;
 
-  const attachCss = () => {
-    if (!document.getElementById('cleantube-turbo-css') && (document.head || document.documentElement)) {
+  const attachCss = () => {{
+    if (!document.getElementById('cleantube-turbo-css') && (document.head || document.documentElement)) {{
       (document.head || document.documentElement).appendChild(style);
-    }
-  };
+    }}
+  }};
   attachCss();
-  document.addEventListener('DOMContentLoaded', attachCss, { once: true });
+  document.addEventListener('DOMContentLoaded', attachCss, {{ once: true }});
 
-  // 2. Ultra-lightweight video ad skipper (no heavy MutationObserver!)
+  // 3. Lightweight video ad skipper
   const skipSelectors = '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, button[id^=""skip-button""]';
-
-  setInterval(() => {
+  setInterval(() => {{
     if (!window.__ctAdBlock) return;
-
     const player = document.getElementById('movie_player');
-    if (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) {
+    if (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) {{
       const video = player.querySelector('video.html5-main-video');
-      if (video) {
+      if (video) {{
         video.muted = true;
-        if (isFinite(video.duration) && video.duration > 0) {
+        if (isFinite(video.duration) && video.duration > 0) {{
           video.currentTime = video.duration;
-        } else {
+        }} else {{
           video.playbackRate = 16;
-        }
-      }
+        }}
+      }}
       const skipBtn = document.querySelector(skipSelectors);
       if (skipBtn) skipBtn.click();
-    }
+    }}
 
     const enforcement = document.querySelector('ytd-enforcement-message-view-model');
-    if (enforcement) {
+    if (enforcement) {{
       const dialog = enforcement.closest('tp-yt-paper-dialog');
       if (dialog) dialog.remove();
       const backdrop = document.querySelector('tp-yt-iron-overlay-backdrop');
       if (backdrop) backdrop.remove();
       const video = document.querySelector('video.html5-main-video');
-      if (video && video.paused) video.play().catch(() => {});
-    }
-  }, 500);
+      if (video && video.paused) video.play().catch(() => {{}});
+    }}
+  }}, 500);
 
-  // 3. Lightweight SponsorBlock (fetches once per video ID)
+  // 4. Lightweight SponsorBlock
   let lastVideoId = null;
   let sponsorSegments = [];
 
-  async function loadSponsorSegments(videoId) {
+  async function loadSponsorSegments(videoId) {{
     sponsorSegments = [];
     if (!videoId || !window.__ctSponsorBlock) return;
-    try {
+    try {{
       const resp = await fetch(
         'https://sponsor.ajay.app/api/skipSegments?videoID=' +
         encodeURIComponent(videoId) +
         '&categories=' + encodeURIComponent(JSON.stringify(['sponsor', 'selfpromo']))
       );
-      if (resp.ok) {
+      if (resp.ok) {{
         const data = await resp.json();
-        if (Array.isArray(data)) {
+        if (Array.isArray(data)) {{
           sponsorSegments = data.map(item => item.segment).filter(Boolean);
-        }
-      }
-    } catch (_) {}
-  }
+        }}
+      }}
+    }} catch (_) {{}}
+  }}
 
-  setInterval(() => {
+  setInterval(() => {{
     if (!window.__ctSponsorBlock) return;
     const params = new URLSearchParams(location.search);
     const vid = params.get('v');
-    if (vid !== lastVideoId) {
+    if (vid !== lastVideoId) {{
       lastVideoId = vid;
       loadSponsorSegments(vid);
-    }
-
-    if (sponsorSegments.length > 0) {
+    }}
+    if (sponsorSegments.length > 0) {{
       const video = document.querySelector('video.html5-main-video');
-      if (video && !video.paused) {
+      if (video && !video.paused) {{
         const t = video.currentTime;
-        for (const [start, end] of sponsorSegments) {
-          if (t >= start && t < end - 0.5) {
+        for (const [start, end] of sponsorSegments) {{
+          if (t >= start && t < end - 0.5) {{
             video.currentTime = end;
             break;
-          }
-        }
-      }
-    }
-  }, 800);
-})();
+          }}
+        }}
+      }}
+    }}
+  }}, 800);
+}})();
 ";
         }
     }
