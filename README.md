@@ -1,28 +1,21 @@
-# CleanTube for Windows
+# CleanTube Turbo for Windows
 
-A lightweight, open-source Windows desktop app for watching YouTube without ads, built with Electron.
+A native, superfast Windows YouTube player built with **C# (.NET 10) + Microsoft Edge WebView2**—no heavy Electron bloat.
 
-## Features
-- **Full YouTube Experience:** Browse, search, watch in up to 4K, and optionally sign in to your Google account.
-- **Built-In Ad Blocking:** Blocks ad network requests at the Chromium session level, hides sponsored banners/cards, and auto-skips video ads.
-- **Desktop Controls:** Includes Always-on-Top mode (`Ctrl+T`), Ad-Blocker toggle, Back/Forward navigation, and Home shortcut.
-- **Portable Windows `.exe`:** Compiles directly on GitHub Actions—no local setup required.
+## Why It's Fast
+- **Native WebView2 Engine:** Uses Windows' built-in, hardware-accelerated Chromium engine instead of unpacking a 120MB Electron bundle on every launch.
+- **Targeted Network Ad Blocking:** Only intercepts known ad/tracker URLs at the native layer; video streams and thumbnails load at 100% full speed.
+- **Zero DOM Lag:** Removed heavy `MutationObserver` loops and disabled YouTube's GPU-heavy Ambient Mode blur.
+- **Built-in SponsorBlock:** Automatically skips in-video sponsor reads and self-promos.
 
-## How to Build the Windows `.exe` on GitHub (Free)
-1. Create a new repository on GitHub.
-2. Unzip this archive and upload all files (including the `.github` folder) to your repository.
-3. Open the **Actions** tab in your GitHub repository.
-4. The **Build Windows App** workflow will run automatically (or click **Run workflow** manually).
-5. When the build finishes, click the workflow run and download **CleanTube-Windows-Portable** under **Artifacts**.
-6. Unzip it and double-click `CleanTube.exe` to run.
+## How to Build on GitHub (Free)
+1. Upload all files from this ZIP (including `.github/workflows/build-windows.yml`) to a GitHub repository.
+2. Go to the **Actions** tab and wait for **Build CleanTube Turbo (Windows)** to finish (usually under 1 minute).
+3. Download **CleanTubeTurbo-Windows** from **Artifacts**, unzip it, and run `CleanTubeTurbo.exe`.
 
-## Run Locally (Optional)
-If you have Node.js installed on Windows:
-```bash
-npm install
-npm start
-```
-To build the portable `.exe` locally:
-```bash
-npm run build:win
-```
+## Keyboard Shortcuts
+- `F11` — Toggle Fullscreen
+- `Ctrl + T` — Always on Top (Pin)
+- `Alt + Home` — YouTube Home
+- `Alt + Left / Right` — Back / Forward
+- `F5` — Reload
